@@ -1,0 +1,360 @@
+name: bootstrap
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/bootstrap.yml", "scripts/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootstrap
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_SHA: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+
+jobs:
+  stage0:
+    name: Stage 0 (AnTT)
+    if: ${{ github.event.repository.private == false && !cancelled() && !failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Refuse to run unless this repository is public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          echo "visibility: $visibility"
+          [ "$visibility" = public ] || { echo "::error::Repository is not public; stopping so no paid minutes are used."; exit 1; }
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check runner and fetch upstream
+        env:
+          NEED_RUST: "1"
+        run: scripts/setup.sh
+      - name: Build stage 0
+        run: scripts/stage.sh 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: base
+          path: xfer/base.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+
+  frontend_a:
+    name: Stage 1 front end (slot 1 of 4)
+    needs: stage0
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      done: ${{ steps.run.outputs.done }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check runner and fetch upstream
+        env:
+          NEED_RUST: "0"
+        run: scripts/setup.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: base
+          path: xfer
+      - name: Run up to 4.5 hours, then checkpoint
+        id: run
+        run: scripts/stage.sh frontend none frontend-a 16200 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-a
+          path: xfer/frontend-a.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  frontend_b:
+    name: Stage 1 front end (slot 2 of 4)
+    needs: frontend_a
+    if: ${{ github.event.repository.private == false && needs.frontend_a.outputs.done == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      done: ${{ steps.run.outputs.done }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check runner and fetch upstream
+        env:
+          NEED_RUST: "0"
+        run: scripts/setup.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: base
+          path: xfer
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-a
+          path: xfer
+      - name: Run up to 4.5 hours, then checkpoint
+        id: run
+        run: scripts/stage.sh frontend frontend-a frontend-b 16200 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-b
+          path: xfer/frontend-b.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  frontend_c:
+    name: Stage 1 front end (slot 3 of 4)
+    needs: frontend_b
+    if: ${{ github.event.repository.private == false && needs.frontend_b.outputs.done == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      done: ${{ steps.run.outputs.done }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check runner and fetch upstream
+        env:
+          NEED_RUST: "0"
+        run: scripts/setup.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: base
+          path: xfer
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-b
+          path: xfer
+      - name: Run up to 4.5 hours, then checkpoint
+        id: run
+        run: scripts/stage.sh frontend frontend-b frontend-c 16200 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-c
+          path: xfer/frontend-c.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  frontend_d:
+    name: Stage 1 front end (slot 4 of 4)
+    needs: frontend_c
+    if: ${{ github.event.repository.private == false && needs.frontend_c.outputs.done == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      done: ${{ steps.run.outputs.done }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check runner and fetch upstream
+        env:
+          NEED_RUST: "0"
+        run: scripts/setup.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: base
+          path: xfer
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-c
+          path: xfer
+      - name: Run up to 4.5 hours, then checkpoint
+        id: run
+        run: scripts/stage.sh frontend frontend-c frontend-d 16200 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-d
+          path: xfer/frontend-d.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  assemble:
+    name: Stage 1 assembly
+    needs: [frontend_a, frontend_b, frontend_c, frontend_d]
+    if: ${{ github.event.repository.private == false && !cancelled() && !failure() && (needs.frontend_a.outputs.done == 'true' || needs.frontend_b.outputs.done == 'true' || needs.frontend_c.outputs.done == 'true' || needs.frontend_d.outputs.done == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      FRONTEND: ${{ (needs.frontend_d.outputs.done == 'true' && 'frontend-d') || (needs.frontend_c.outputs.done == 'true' && 'frontend-c') || (needs.frontend_b.outputs.done == 'true' && 'frontend-b') || (needs.frontend_a.outputs.done == 'true' && 'frontend-a') || 'none' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check runner and fetch upstream
+        env:
+          NEED_RUST: "0"
+        run: scripts/setup.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: base
+          path: xfer
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.FRONTEND }}
+          path: xfer
+      - name: Assemble stage 1
+        run: scripts/stage.sh assemble "$FRONTEND"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stage1
+          path: xfer/stage1.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  stage2:
+    name: Stage 2
+    needs: assemble
+    if: ${{ github.event.repository.private == false && !cancelled() && !failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check runner and fetch upstream
+        env:
+          NEED_RUST: "1"
+        run: scripts/setup.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: base
+          path: xfer
+      - uses: actions/download-artifact@v8
+        with:
+          name: stage1
+          path: xfer
+      - name: Build stage 2
+        run: scripts/stage.sh 2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stage2
+          path: xfer/stage2.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  stage3:
+    name: Stage 3
+    needs: stage2
+    if: ${{ github.event.repository.private == false && !cancelled() && !failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check runner and fetch upstream
+        env:
+          NEED_RUST: "0"
+        run: scripts/setup.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: base
+          path: xfer
+      - uses: actions/download-artifact@v8
+        with:
+          name: stage2
+          path: xfer
+      - name: Build stage 3
+        run: scripts/stage.sh 3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stage3
+          path: xfer/stage3.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  stage4:
+    name: Stage 4
+    needs: stage3
+    if: ${{ github.event.repository.private == false && !cancelled() && !failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check runner and fetch upstream
+        env:
+          NEED_RUST: "0"
+        run: scripts/setup.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: base
+          path: xfer
+      - uses: actions/download-artifact@v8
+        with:
+          name: stage3
+          path: xfer
+      - name: Build stage 4
+        run: scripts/stage.sh 4
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stage4
+          path: xfer/stage4.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  stage5:
+    name: Stage 5 and release
+    needs: stage4
+    if: ${{ github.event.repository.private == false && !cancelled() && !failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check runner and fetch upstream
+        env:
+          NEED_RUST: "0"
+        run: scripts/setup.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: base
+          path: xfer
+      - uses: actions/download-artifact@v8
+        with:
+          name: stage4
+          path: xfer
+      - name: Build stage 5
+        run: scripts/stage.sh 5
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rattle
+          path: xfer/release/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -q "Stages 4 and 5 are equal" xfer/verified.txt
+          (cd xfer/release && sha256sum -c rattle.sha256)
+          tag="v0-bootstrap-${UPSTREAM_SHA::7}"
+          notes="Unofficial build of https://github.com/anthropics/rattle/tree/$UPSTREAM_SHA. Stages 4 and 5 matched byte for byte. No theorem covers this binary. Licenses and notices are in rattle-notices.tar.gz. $(cat xfer/release/rattle.sha256)"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$tag" xfer/release/* --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" xfer/release/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Rattle bootstrap ${UPSTREAM_SHA::7}" --notes "$notes"
+          fi
